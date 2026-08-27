@@ -1,0 +1,28 @@
+{
+  "name": "mailtriage",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "typecheck": "pnpm -r --workspace-concurrency=1 typecheck",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build": "pnpm -r build",
+    "dev:web": "pnpm --filter @mailtriage/web dev",
+    "dev:worker": "pnpm --filter @mailtriage/worker dev"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild", "msw", "protobufjs"]
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.13.0",
+    "@types/node": "^22.8.0",
+    "eslint": "^9.13.0",
+    "typescript": "5.6.3",
+    "typescript-eslint": "^8.11.0",
+    "vitest": "^2.1.4"
+  }
+}

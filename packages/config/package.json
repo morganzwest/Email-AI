@@ -1,0 +1,11 @@
+{
+  "name": "@mailtriage/config",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./tsconfig/base.json": "./tsconfig/base.json",
+    "./tailwind": "./tailwind/index.js"
+  },
+  "scripts": { "typecheck": "echo no-op" }
+}

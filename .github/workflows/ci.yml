@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: pnpm check
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        # pgvector 0.8 for halfvec; the schema does not load without it.
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: mailtriage_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      PGPASSWORD: postgres
+      INTEGRATION_DATABASE_URL: postgres://postgres:postgres@localhost:5432/mailtriage_test
+      INTEGRATION_DATABASE_URL_WEB: postgres://app_web:app_web@localhost:5432/mailtriage_test
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Apply migrations
+        run: |
+          for file in supabase/migrations/*.sql; do
+            echo "applying $file"
+            psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d mailtriage_test -f "$file"
+          done
+          psql -h localhost -U postgres -d mailtriage_test -c "alter role app_web with password 'app_web'"
+          psql -h localhost -U postgres -d mailtriage_test -c "grant select, insert, update, delete on all tables in schema public to app_web"
+          psql -h localhost -U postgres -d mailtriage_test -c "grant usage, select on all sequences in schema public to app_web"
+          psql -h localhost -U postgres -d mailtriage_test -c 'revoke all on graph_call_log, llm_call_log, usage_window, "account" from app_web'
+
+      # Typecheck, lint, unit, contract, and integration tests. This is the
+      # same command a contributor runs locally (manifest 13.5).
+      - run: pnpm check
+
+      - name: Build the web app
+        run: pnpm --filter @mailtriage/web build
+        env:
+          APP_URL: http://localhost:3000
+          DATABASE_URL_WEB: postgres://app_web:app_web@localhost:5432/mailtriage_test
+          BETTER_AUTH_SECRET: ${{ github.sha }}${{ github.sha }}
+          BETTER_AUTH_URL: http://localhost:3000
+          MS_CLIENT_ID: 00000000-0000-0000-0000-000000000000
+          MS_CLIENT_SECRET: ci
+          TOKEN_ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000000'
+
+  golden:
+    name: golden set
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Runs against the real LlmClient and fails the build if filing precision
+      # drops more than three points below the previous run (manifest 13.3).
+      - run: pnpm vitest run apps/worker/test/golden
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}

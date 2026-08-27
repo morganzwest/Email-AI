@@ -1,0 +1,2 @@
+# Golden sets carry real subjects and senders. Never commit one.
+*.jsonl

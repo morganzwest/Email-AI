@@ -1,0 +1,8 @@
+# Manifest 5.11. graphile-worker cron; there is only one scheduler.
+*/15 * * * * reconcile-delta       ?max=1
+0    */6 * * * renew-subscriptions ?max=1
+30   2  * * * purge-bodies         ?max=1
+0    3  * * 0 rebuild-style        ?max=1
+0    4  * * 0 profile-folders      ?max=1
+*/10 * * * * sweep-deferred-moves  ?max=1
+0    5  * * * consistency-check    ?max=1
