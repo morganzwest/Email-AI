@@ -32,8 +32,11 @@ Three invariants hold the design together:
    something has gone wrong.
 2. **RLS is load-bearing.** The web app connects as `app_web`, which cannot
    bypass row-level security, and binds the user's identity per transaction with
-   `set_config('app.user_id', …, true)`. Assume the connection string leaks;
-   the policies are what make that an incident rather than a breach.
+   `set_config('app.user_id', …, true)`. Better Auth runs on its own role,
+   `app_auth`, whose grants stop at the four auth tables. Assume any one
+   connection string leaks: the web string yields no tokens, the auth string
+   yields no mail, and the policies make either an incident rather than a
+   breach.
 3. **Delta is authoritative.** Webhooks are a latency optimisation on top of a
    15-minute reconciliation poll. A 24-hour webhook outage is fully recovered.
 
@@ -121,7 +124,10 @@ precision clearing 92 percent — not on the product's average.
   never appeared in the thread, or which drifts off the word target.
 - **Token custody.** Better Auth's plaintext token columns are never used: a
   database hook moves the tokens into AES-256-GCM columns and nulls the
-  originals, which migration 0002 asserts with a check constraint. Refresh
+  originals, which migration 0002 asserts with a check constraint — and the
+  columns are declared to the adapter, because Better Auth silently drops
+  fields it does not know about, which is exactly the failure mode that
+  constraint exists to catch. Refresh
   happens in one place behind a Postgres advisory lock, because Entra rotates
   refresh tokens on use and a concurrent refresh leaves one side holding a dead
   token.

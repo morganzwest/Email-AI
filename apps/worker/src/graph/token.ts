@@ -3,12 +3,13 @@
  * use, so concurrent refreshes race and one side ends up holding a dead token.
  * All refreshes therefore happen inside a Postgres advisory lock keyed on the
  * account row, with a re-read inside the lock.
+ *
+ * Two entry points share the one implementation: getAccessToken(mailboxId) for
+ * every steady-state Graph call, and getAccessTokenByUserId(userId) for the
+ * single moment before a mailbox row exists, when link-mailbox is creating it.
  */
 import { ConfidentialClientApplication } from '@azure/msal-node';
-import {
-  AppError,
-  TOKEN_REFRESH_WINDOW_MS,
-} from '@mailtriage/contracts';
+import { AppError, TOKEN_REFRESH_WINDOW_MS } from '@mailtriage/contracts';
 import { decryptSecret, encryptSecret } from '@mailtriage/contracts/crypto';
 import { sql } from '../db/index.ts';
 import { env } from '../env.ts';
@@ -40,16 +41,27 @@ interface AccountRow {
   token_status: 'active' | 'refresh_failed' | 'revoked';
 }
 
-async function loadAccount(mailboxId: string): Promise<AccountRow> {
-  const [row] = await sql<AccountRow[]>`
-    select a.id, a.access_token_enc, a.refresh_token_enc, a.token_expires_at, a.token_status
-      from "account" a
-      join mailbox m on m.user_id = a."userId"
-     where m.id = ${mailboxId} and a."providerId" = 'microsoft'
-     limit 1`;
+/** How the caller identifies the account: through its mailbox, or directly. */
+type AccountScope = { mailboxId: string } | { userId: string };
+
+async function loadAccount(scope: AccountScope): Promise<AccountRow> {
+  const rows =
+    'mailboxId' in scope
+      ? await sql<AccountRow[]>`
+          select a.id, a.access_token_enc, a.refresh_token_enc, a.token_expires_at, a.token_status
+            from "account" a
+            join mailbox m on m.user_id = a."userId"
+           where m.id = ${scope.mailboxId} and a."providerId" = 'microsoft'
+           limit 1`
+      : await sql<AccountRow[]>`
+          select a.id, a.access_token_enc, a.refresh_token_enc, a.token_expires_at, a.token_status
+            from "account" a
+           where a."userId" = ${scope.userId} and a."providerId" = 'microsoft'
+           limit 1`;
+  const row = rows[0];
   if (!row) {
-    throw new AppError('MAILBOX_DISCONNECTED', 'No Microsoft account linked to this mailbox', {
-      mailbox_id: mailboxId,
+    throw new AppError('MAILBOX_DISCONNECTED', 'No Microsoft account linked', {
+      ...scope,
     });
   }
   return row;
@@ -59,31 +71,28 @@ function isFresh(expiresAt: Date | null): boolean {
   return expiresAt !== null && expiresAt.getTime() - Date.now() > TOKEN_REFRESH_WINDOW_MS;
 }
 
-async function markDisconnected(mailboxId: string, accountId: string): Promise<void> {
+async function markDisconnected(scope: AccountScope, accountId: string): Promise<void> {
   await sql.begin(async (tx) => {
     await tx`update "account" set token_status = 'refresh_failed' where id = ${accountId}`;
-    await tx`update mailbox set connection_status = 'disconnected' where id = ${mailboxId}`;
-    // Cancel pending work for this mailbox rather than letting it retry into a
-    // wall. graphile_worker.jobs is a non-updatable view, so this targets the
-    // table behind it; the catch covers a boot where the schema is not yet
-    // installed, not a failure to cancel.
-    await tx`
-      delete from graphile_worker._private_jobs
-       where payload->>'mailbox_id' = ${mailboxId}
-         and locked_at is null`.catch(() => undefined);
+    if ('mailboxId' in scope) {
+      await tx`update mailbox set connection_status = 'disconnected' where id = ${scope.mailboxId}`;
+      // Cancel pending work for this mailbox rather than letting it retry into
+      // a wall. graphile_worker.jobs is a non-updatable view, so this targets
+      // the table behind it; the catch covers a boot where the schema is not
+      // yet installed, not a failure to cancel.
+      await tx`
+        delete from graphile_worker._private_jobs
+         where payload->>'mailbox_id' = ${scope.mailboxId}
+           and locked_at is null`.catch(() => undefined);
+    }
   });
 }
 
-/**
- * Returns a usable access token, refreshing at most once and only inside the
- * advisory lock. Throws MAILBOX_DISCONNECTED (non-retryable) when the refresh
- * token has been revoked.
- */
-export async function getAccessToken(mailboxId: string): Promise<string> {
-  const acc = await loadAccount(mailboxId);
+async function acquire(scope: AccountScope): Promise<string> {
+  const acc = await loadAccount(scope);
   if (acc.token_status !== 'active') {
     throw new AppError('MAILBOX_DISCONNECTED', 'Stored Microsoft token is not usable', {
-      mailbox_id: mailboxId,
+      ...scope,
       token_status: acc.token_status,
     });
   }
@@ -99,16 +108,14 @@ export async function getAccessToken(mailboxId: string): Promise<string> {
         from "account" where id = ${acc.id}`;
     if (!fresh) {
       throw new AppError('MAILBOX_DISCONNECTED', 'Account row vanished during refresh', {
-        mailbox_id: mailboxId,
+        ...scope,
       });
     }
     if (isFresh(fresh.token_expires_at) && fresh.access_token_enc) {
       return decryptSecret(fresh.access_token_enc, env.TOKEN_ENCRYPTION_KEY);
     }
     if (!fresh.refresh_token_enc) {
-      throw new AppError('MAILBOX_DISCONNECTED', 'No refresh token stored', {
-        mailbox_id: mailboxId,
-      });
+      throw new AppError('MAILBOX_DISCONNECTED', 'No refresh token stored', { ...scope });
     }
 
     const refreshToken = decryptSecret(fresh.refresh_token_enc, env.TOKEN_ENCRYPTION_KEY);
@@ -122,17 +129,17 @@ export async function getAccessToken(mailboxId: string): Promise<string> {
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
       if (message.includes('invalid_grant')) {
-        await markDisconnected(mailboxId, acc.id);
+        await markDisconnected(scope, acc.id);
         throw new AppError('MAILBOX_DISCONNECTED', 'Refresh token was revoked or expired', {
-          mailbox_id: mailboxId,
+          ...scope,
         });
       }
-      throw new AppError('GRAPH_AUTH_FAILED', 'Token refresh failed', { mailbox_id: mailboxId }, true);
+      throw new AppError('GRAPH_AUTH_FAILED', 'Token refresh failed', { ...scope }, true);
     }
 
     if (!result?.accessToken) {
       throw new AppError('GRAPH_AUTH_FAILED', 'Token refresh returned no access token', {
-        mailbox_id: mailboxId,
+        ...scope,
       });
     }
 
@@ -147,9 +154,27 @@ export async function getAccessToken(mailboxId: string): Promise<string> {
              token_status      = 'active'
        where id = ${acc.id}`;
 
-    log.info({ mailbox_id: mailboxId }, 'refreshed Microsoft access token');
+    log.info({ ...scope }, 'refreshed Microsoft access token');
     return result.accessToken;
   });
+}
+
+/**
+ * Returns a usable access token for a connected mailbox, refreshing at most
+ * once and only inside the advisory lock. Throws MAILBOX_DISCONNECTED
+ * (non-retryable) when the refresh token has been revoked.
+ */
+export async function getAccessToken(mailboxId: string): Promise<string> {
+  return acquire({ mailboxId });
+}
+
+/**
+ * The same, keyed on the Better Auth user. Used only by link-mailbox, which
+ * runs before a mailbox row exists. A refresh failure here marks the account
+ * but has no mailbox to disconnect or jobs to cancel.
+ */
+export async function getAccessTokenByUserId(userId: string): Promise<string> {
+  return acquire({ userId });
 }
 
 function readRotatedRefreshToken(): string | null {

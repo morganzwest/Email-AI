@@ -4,6 +4,7 @@
  */
 import 'server-only';
 import { cache } from 'react';
+import { redirect } from 'next/navigation';
 import type {
   AutomationMode,
   BackfillState,
@@ -39,9 +40,8 @@ export const requireMailbox = cache(async (): Promise<MailboxSummary> => {
         from mailbox order by created_at limit 1`;
     return row ?? null;
   });
-  if (!mailbox) {
-    throw new Error('No mailbox is connected for this account');
-  }
+  // A signed-in user with no mailbox is mid-onboarding, not an error.
+  if (!mailbox) redirect('/connect');
   return mailbox;
 });
 

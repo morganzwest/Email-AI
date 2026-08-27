@@ -10,6 +10,9 @@ export const SharedEnv = z.object({
 
 export const WebEnv = SharedEnv.extend({
   DATABASE_URL_WEB: z.string().url(),
+  // Better Auth's own pool, role app_auth: grants on the four auth tables and
+  // nothing else (migration 0013). Never point this at app_web or a superuser.
+  DATABASE_URL_AUTH: z.string().url(),
   BETTER_AUTH_SECRET: z.string().min(32),
   BETTER_AUTH_URL: z.string().url(),
   MS_CLIENT_ID: z.string().uuid(),

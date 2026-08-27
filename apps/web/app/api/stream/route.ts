@@ -5,7 +5,7 @@
  * mailbox channel and forwards payloads as SSE events. Payloads carry ids only,
  * never content.
  */
-import { requireMailbox } from '@/lib/mailbox';
+import { findMailbox } from '@/lib/mailbox';
 import { listenerConnection } from '@/lib/db';
 
 export const dynamic = 'force-dynamic';
@@ -14,7 +14,8 @@ export const runtime = 'nodejs';
 const HEARTBEAT_MS = 25_000;
 
 export async function GET(request: Request): Promise<Response> {
-  const mailbox = await requireMailbox();
+  const mailbox = await findMailbox();
+  if (!mailbox) return new Response(null, { status: 404 });
   const channel = `mailbox_${mailbox.id.replaceAll('-', '')}`;
 
   const sql = listenerConnection();

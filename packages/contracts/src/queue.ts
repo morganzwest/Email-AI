@@ -9,6 +9,13 @@ const Base = z.object({
 
 export const TaskPayloads = {
   'bootstrap-mailbox': Base,
+  // Creates the mailbox row for a signed-in user and enqueues the bootstrap.
+  // Keyed on the user rather than a mailbox: only the worker may insert into
+  // mailbox (manifest 5.9), so at enqueue time no mailbox id exists yet.
+  'link-mailbox': z.object({
+    user_id: z.string().min(1),
+    correlation_id: z.string().min(8),
+  }),
   // Manifest task 5.4. Disconnect-and-erase must revoke the Graph subscription
   // and the refresh token before the row is deleted, and only the worker can
   // reach either, so the web app asks rather than doing it itself.
@@ -59,6 +66,7 @@ export interface RetryPolicy {
 /** Manifest section 6.2. GRAPH_THROTTLED overrides these with Retry-After. */
 export const RETRY_POLICY: Record<TaskName, RetryPolicy> = {
   'bootstrap-mailbox': { maxAttempts: 3, baseDelaySeconds: 30 },
+  'link-mailbox': { maxAttempts: 3, baseDelaySeconds: 15 },
   'disconnect-mailbox': { maxAttempts: 3, baseDelaySeconds: 30 },
   'undo-action': { maxAttempts: 3, baseDelaySeconds: 15 },
   'backfill-page': { maxAttempts: 5, baseDelaySeconds: 10 },
@@ -88,6 +96,7 @@ export const jobKey = {
   profileFolder: (folderId: string) => `profile:${folderId}`,
   rebuildStyle: (mailboxId: string) => `style:${mailboxId}`,
   bootstrapMailbox: (mailboxId: string) => `bootstrap:${mailboxId}`,
+  linkMailbox: (userId: string) => `link:${userId}`,
   disconnectMailbox: (mailboxId: string) => `disconnect:${mailboxId}`,
   undoAction: (auditLogId: number) => `undo:${auditLogId}`,
   backfillPage: (mailboxId: string, folderGraphId: string, cursorHash: string) =>

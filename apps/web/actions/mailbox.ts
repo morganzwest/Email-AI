@@ -14,6 +14,7 @@ import {
 } from '@mailtriage/contracts';
 import { fail, ok, type ActionResult } from '../lib/action-result.ts';
 import { withUser } from '../lib/db.ts';
+import { requireSession } from '../lib/session.ts';
 import { actionCorrelationId, enqueueFromAction } from '../lib/queue.ts';
 
 const MailboxIdSchema = z.object({ mailboxId: z.string().uuid() });
@@ -117,22 +118,21 @@ export async function promoteAutomationMode(input: unknown): Promise<ActionResul
   });
 }
 
-export async function connectMailbox(input: unknown): Promise<ActionResult<{ mailboxId: string }>> {
-  const parsed = MailboxIdSchema.partial().safeParse(input ?? {});
-  if (!parsed.success) return fail('VALIDATION_FAILED');
-
+export async function connectMailbox(): Promise<ActionResult> {
+  // No input to validate: the only identity that matters is the session's, and
+  // trusting a client-supplied user id here would let one user link another's
+  // account. Only the worker may insert into mailbox (manifest 5.9), so this
+  // action asks and the link-mailbox task answers.
+  const session = await requireSession();
   return withUser(async (tx) => {
-    const [mailbox] = await tx<{ id: string }[]>`select id from mailbox limit 1`;
-    if (!mailbox) return fail('NOT_FOUND', 'Link a Microsoft account before connecting a mailbox');
-
     await enqueueFromAction(
       tx,
-      'bootstrap-mailbox',
-      { mailbox_id: mailbox.id, correlation_id: actionCorrelationId('connect') },
-      jobKey.bootstrapMailbox(mailbox.id),
+      'link-mailbox',
+      { user_id: session.user.id, correlation_id: actionCorrelationId('link') },
+      jobKey.linkMailbox(session.user.id),
     );
-    revalidatePath('/taxonomy');
-    return ok({ mailboxId: mailbox.id });
+    revalidatePath('/connect');
+    return ok();
   });
 }
 

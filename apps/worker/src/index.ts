@@ -14,6 +14,7 @@ import { createLogger } from './obs/logger.ts';
 import { startTracing, stopTracing } from './obs/tracing.ts';
 
 import bootstrapMailbox from './tasks/bootstrap-mailbox.ts';
+import linkMailbox from './tasks/link-mailbox.ts';
 import disconnectMailbox from './tasks/disconnect-mailbox.ts';
 import undoAction from './tasks/undo-action.ts';
 import backfillPage from './tasks/backfill-page.ts';
@@ -35,6 +36,7 @@ const log = createLogger('index');
 /** Every queue task, registered under the exact name in its filename. */
 export const taskList: Record<TaskName, Task> = {
   'bootstrap-mailbox': bootstrapMailbox,
+  'link-mailbox': linkMailbox,
   'disconnect-mailbox': disconnectMailbox,
   'undo-action': undoAction,
   'backfill-page': backfillPage,
